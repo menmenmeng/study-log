@@ -413,6 +413,82 @@ DQN: experience replay(상관 깨기) + target network w⁻(정답 고정)
 
 ---
 
+## 5. 강의 후 추가 질문으로 정리된 것 (DQN target과 다음 강의 연결)
+
+**(1) VFA와 policy gradient는 같은 계층의 방법론인가?**
+> **[교정]** 한 칸 어긋나 있다. 같은 계층은 **Value-based vs Policy-based**다.
+>
+> | | 학습하는 것 | 정책은? | 강의 |
+> |---|---|---|---|
+> | Value-based | 가치 $\hat q(s,a,\mathbf w)$ | 암묵적 ($\hat q$에 greedy/ε-greedy) | Lecture 5, 6 |
+> | Policy-based | 정책 $\pi_\theta(a\mid s)$ | 직접 파라미터화 | Lecture 7 |
+> | Actor-Critic | 둘 다 | 정책(actor)을 가치(critic)의 도움으로 | Lecture 7 후반 |
+>
+> VFA는 다른 축(**표 vs 함수**)의 개념으로, "함수로 근사한다"는 **표현 도구**다. policy gradient도 정책을 함수로 근사하고($\theta$ = Lecture 6의 $\mathbf w$ 역할), actor-critic의 critic은 바로 Lecture 6의 VFA다.
+
+**(2) state는 연속이어도 되고, action은 연속이면 어렵다?**
+> **[내 해석]** 맞다. Lecture 6 강의록에 연속 행동 얘기가 직접 나오진 않는다. value-based 전반의 한계이고 Lecture 7의 동기로 나온다.
+> - **State = 함수의 입력:** 어떤 실수 벡터든 넣으면 값이 나온다 → FA로 해결.
+> - **Action = 고르는 대상:** $\arg\max_a\hat q(s,a)$로 모든 행동 중 최대를 찾아야 한다 → 연속이면 매 스텝 최적화 문제.
+>
+> | | 유한 | 연속 |
+> |---|---|---|
+> | State | Lecture 3~5 (table) | Lecture 6 (FA) |
+> | Action | Lecture 5, 6 (argmax 가능) | 어려움 → Lecture 7 (정책을 직접 학습해 argmax 회피) |
+
+**(3) 연속 행동의 argmax 문제는 배포 때만의 문제 아닌가? 학습 때는 Q의 max 값을 쓰면 되니까.**
+> **[교정]** 학습 때도 문제다. **max 값을 구하는 것과 argmax를 구하는 것은 같은 탐색**이다(최대값만 꺼내는 지름길은 없음). 학습 중 필요한 곳:
+> 1. Target 계산 $r + \gamma\max_{a'}Q(s',a';\mathbf w^-)$: mini-batch 샘플마다.
+> 2. 학습 중 ε-greedy 행동 선택의 greedy 부분.
+> 배포 때는 2번만 필요하니 오히려 학습 때 부담이 더 크다. Sarsa는 1번을 피하지만 2번은 여전히 필요.
+
+**(4) 데이터 $(s,a,r,s',a')$의 $a'$를 그냥 Q에 넣으면 되지 않나?**
+> 그러면 **Sarsa**가 된다. target의 "다음 행동 자리"만 다르다.
+> $$\text{Sarsa: } r + \gamma Q(s', \underbrace{a'}_{\text{기록된 행동}}) \qquad \text{Q-learning: } r + \gamma\max_{a'}Q(s',a')$$
+> - 기록된 $a'$ → 그 행동을 고른 정책의 가치를 배움.
+> - max → 지금 기준 최선 행동, 결국 $q_*$를 배움.
+> - replay 버퍼의 $a'$는 **과거 정책들**이 고른 것 → 넣으면 "과거 여러 정책이 섞인 것의 가치"를 배움. 그래서 DQN 버퍼엔 $a'$를 저장하지 않고 $(s,a,r,s')$만 저장한다.
+> - 딜레마: 기록된 $a'$(쉬움, on-policy, replay 불가) vs max(replay 가능, 연속 행동이면 계산 어려움). 이후 연구(예: DDPG)는 max를 대신 계산해 주는 정책 네트워크를 따로 학습한다 → Lecture 7 actor-critic과 연결.
+
+**(5) 그럼 $\max_{a'}Q(s',a';\mathbf w^-)$는 어디서 계산되나?**
+> **학습 스텝마다 target network에 $s'$를 넣어 그 자리에서 새로 계산**한다. 데이터에서 꺼내는 게 아니다.
+> 1. 버퍼에서 $(s,a,r,s')$ 샘플
+> 2. $s'$를 target network($\mathbf w^-$)에 입력
+> 3. **모든 행동의 Q값을 한 번에 출력** (Atari 18개)
+> 4. 그중 최대 → $\max_{a'}Q(s',a';\mathbf w^-)$
+> 5. target $= r + \gamma\times$(4번), 예측 $Q(s,a;\mathbf w)$와 차이로 $\mathbf w$ 업데이트
+>
+> ```python
+> q_next = target_net(s_next)          # [18] s'의 모든 행동 Q값
+> target = r + gamma * q_next.max()
+> ```
+> - 1.2의 **action out** 구조가 필요한 이유: forward 한 번으로 모든 행동 Q값 → max 즉시.
+> - "s'에서 무엇이 최선인가"를 매번 현재 네트워크가 판단 → 데이터가 옛 정책 것이어도 "지금 기준 최선"으로 배울 수 있음 = off-policy의 핵심.
+> - 연속 행동이면 출력 칸을 무한히 만들 수 없음 → max 불가.
+
+**(6) Sarsa와 Q-learning 차이를 내 말로 + freeze되는 건 target인가?**
+> **[내 해석]** "Sarsa는 target의 다음 행동까지 데이터 안에 이미 기록된 것을 쓰고, Q-learning은 다음 행동을 지금 관심 정책(현재 Q의 greedy)으로 직접 골라서 가져온다" → 맞다.
+>
+> **[교정]** freeze되는 건 target **숫자**가 아니라 target을 **계산하는 네트워크의 파라미터 $\mathbf w^-$**다.
+> ```python
+> q_next = target_net(s_next)          # target_net(w⁻): frozen
+> target = r + gamma * q_next.max()
+> pred   = q_net(s)[a]                 # q_net(w): 매 스텝 학습
+> loss   = (target - pred) ** 2
+> ```
+> target은 매 스텝 새로 계산되지만, 같은 $\mathbf w^-$로 계산하니 같은 $s'$엔 늘 같은 값 → "정답 고정" 효과. 수천 스텝마다 $\mathbf w^- \leftarrow \mathbf w$.
+>
+> **두 축은 별개다:**
+>
+> | 질문 | 선택지 | 누가 정함 |
+> |---|---|---|
+> | $s'$에서 **어떤 행동**의 Q를 쓰나? | 기록된 $a'$ vs $\max$ | Sarsa vs Q-learning (Lecture 5) |
+> | 그 Q를 **어떤 파라미터**로 계산하나? | 현재 $\mathbf w$ vs 얼린 $\mathbf w^-$ | 일반 Q-learning vs DQN (Lecture 6) |
+>
+> DQN = (max) + (얼린 $\mathbf w^-$) → $r + \gamma\max_{a'}Q(s',a';\mathbf w^-)$.
+
+---
+
 ## 최종 Remind (1~2분)
 
 - **Lecture 6 = Lecture 4, 5의 알고리즘에서 "표"를 "함수"로 바꾼 것.** 뼈대는 그대로.
@@ -424,4 +500,6 @@ DQN: experience replay(상관 깨기) + target network w⁻(정답 고정)
 - **수렴표:** ✗는 전부 TD. **FA + bootstrap + off-policy**가 모이면 linear에서도 발산. Q-learning은 linear에서 ✗. 이유: 데이터에 없는 행동의 부풀려진 값이 교정 없이 남의 target이 되고, 공유 파라미터로 스스로를 키움. 과대평가만 된 경우는 loss가 멀쩡해 보이다가 배포 후 터짐.
 - **DQN:** Q-learning + 신경망. **replay**(= mini-batch SGD, 상관 깨기) + **target network $\mathbf w^-$**(정답을 수천 스텝 고정). replay 데이터는 옛 정책 것 → off-policy → Sarsa 불가, Q-learning 사용. Atari에서 둘 다 써야 최고.
 - **Least squares:** 선형이면 정규방정식으로 한 번에(LSTD), off-policy에서도 수렴, control은 LSPI. 실무엔 드물지만 "선형 = 보장"의 기준점.
+- **DQN target 해부:** 버퍼엔 $(s,a,r,s')$만. $s'$를 target network에 넣어 모든 행동 Q값을 받고 max. "어떤 행동?"(기록된 $a'$ = Sarsa / max = Q-learning)과 "어떤 파라미터?"(현재 $\mathbf w$ / 얼린 $\mathbf w^-$ = DQN)는 별개의 축. freeze되는 건 target 숫자가 아니라 계산기 $\mathbf w^-$.
+- **다음 강의로:** 같은 계층은 Value-based vs Policy-based(VFA는 둘 다 쓰는 도구). state 연속은 FA로 해결, action 연속은 max/argmax(학습 target과 행동 선택 모두)가 막힘 → Lecture 7 policy gradient.
 - **지도학습과의 차이 한 줄:** 지도학습은 고정된 데이터·정답, RL은 데이터도 정답도 내 학습에 따라 움직인다.
